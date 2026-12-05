@@ -24,13 +24,37 @@ def mean(values):
     return total / count(values)
 
 
-def std(values):
-    # sample std (divide by n - 1), same as pandas
+def variance(values):
+    # sample variance (divide by n - 1), same as pandas
     m = mean(values)
     total = 0.0
     for v in values:
         total += (v - m) ** 2
-    return (total / (count(values) - 1)) ** 0.5
+    return total / (count(values) - 1)
+
+
+def std(values):
+    # std is just the square root of the variance
+    return variance(values) ** 0.5
+
+
+def skewness(values):
+    # does the distribution lean to one side?
+    # 0 = symmetric, > 0 = long tail on the right, < 0 = long tail on the left
+    # cubing keeps the sign, so values far on one side push it that way
+    n = count(values)
+    m = mean(values)
+    m2 = 0.0
+    m3 = 0.0
+    for v in values:
+        m2 += (v - m) ** 2
+        m3 += (v - m) ** 3
+    m2 /= n
+    m3 /= n
+    if m2 == 0:
+        return 0.0
+    # last part is the small-sample correction pandas uses
+    return (m3 / m2 ** 1.5) * ((n * (n - 1)) ** 0.5 / (n - 2))
 
 
 def minimum(values):
@@ -83,18 +107,27 @@ def percentile(sorted_values, p):
     return sorted_values[low] + frac * (sorted_values[low + 1] - sorted_values[low])
 
 
-def describe_feature(values):
+def describe_feature(values, n_rows):
     s = merge_sort(values)
-    return {
-        "Count": count(values),
+    n = count(values)
+    nan = float("nan")
+    stats = {
+        "Count": n,
         "Mean": mean(values),
-        "Std": std(values) if count(values) > 1 else float("nan"),
+        "Std": std(values) if n > 1 else nan,
         "Min": minimum(values),
         "25%": percentile(s, 0.25),
         "50%": percentile(s, 0.5),
         "75%": percentile(s, 0.75),
         "Max": maximum(values),
     }
+    # bonus fields
+    stats["Missing"] = n_rows - n
+    stats["Range"] = stats["Max"] - stats["Min"]
+    stats["Variance"] = variance(values) if n > 1 else nan
+    stats["IQR"] = stats["75%"] - stats["25%"]
+    stats["Skewness"] = skewness(values) if n > 2 else nan
+    return stats
 
 
 def is_number(s):
@@ -106,7 +139,8 @@ def is_number(s):
 
 
 def read_numeric_features(path):
-    # returns {feature: [values]} for every numeric column, empty cells skipped
+    # returns ({feature: [values]}, number of rows), empty cells skipped
+    n_rows = 0
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.reader(f)
         header = next(reader, None)
@@ -117,6 +151,7 @@ def read_numeric_features(path):
         for line, row in enumerate(reader, start=2):
             if count(row) != count(header):
                 raise ValueError(f"wrong number of fields on line {line}")
+            n_rows += 1
             for name, cell in zip(header, row):
                 cell = cell.strip()
                 if cell == "":
@@ -126,14 +161,17 @@ def read_numeric_features(path):
                 else:
                     numeric[name] = False
     # Index is just the row number, not a feature
-    return {
+    features = {
         name: data[name]
         for name in header
         if numeric[name] and count(data[name]) > 0 and name != "Index"
     }
+    return features, n_rows
 
 
-ROWS = ["Count", "Mean", "Std", "Min", "25%", "50%", "75%", "Max"]
+ROWS = ["Count", "Mean", "Std", "Min", "25%", "50%", "75%", "Max",
+        "Missing", "Range", "Variance", "IQR", "Skewness"]
+LABEL = 9
 
 
 def print_stats(stats):
@@ -145,23 +183,23 @@ def print_stats(stats):
 
     # split the columns in blocks so the table fits in the terminal
     blocks = [[]]
-    used = 6
+    used = LABEL
     for name in names:
         if blocks[-1] and used + widths[name] > term_width:
             blocks.append([])
-            used = 6
+            used = LABEL
         blocks[-1].append(name)
         used += widths[name]
 
     for i, block in enumerate(blocks):
         if i > 0:
             print()
-        line = " " * 6
+        line = " " * LABEL
         for name in block:
             line += f"{name:>{widths[name]}}"
         print(line)
         for row in ROWS:
-            line = f"{row:<6}"
+            line = f"{row:<{LABEL}}"
             for name in block:
                 line += f"{stats[name][row]:>{widths[name]}.6f}"
             print(line)
@@ -172,7 +210,7 @@ def main():
         log_error("usage: python describe.py <dataset.csv>")
     path = sys.argv[1]
     try:
-        features = read_numeric_features(path)
+        features, n_rows = read_numeric_features(path)
     except FileNotFoundError:
         log_error(f"File not found: {path}")
     except IsADirectoryError:
@@ -187,7 +225,7 @@ def main():
 
     stats = {}
     for name, values in features.items():
-        stats[name] = describe_feature(values)
+        stats[name] = describe_feature(values, n_rows)
     print_stats(stats)
 
 
