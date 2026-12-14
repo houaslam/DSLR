@@ -1,9 +1,8 @@
-import sys, json
+import  json
 import argparse
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
-
+ 
 
 def read_data_set(dataset):
     try:
@@ -26,22 +25,33 @@ def line(x, weight, bias):
 def sigmoid(z):
     return 1 / (1 + np.exp(-z))
 
-def loop(X, Y, learning_rate=0.01, iterations=4000):
+def loop(X, Y, learning_rate=0.01, iterations=4000, *, batch_size=None):
+    X = np.asarray(X)
+    Y = np.asarray(Y)
     n_samples, n_features = X.shape
+    batch_size = n_samples if batch_size is None else min(batch_size, n_samples)
     weights = np.zeros(n_features)
     bias = 0
+    rng = np.random.default_rng(42)
+
     for _ in range(iterations):
-        linear_modal = np.dot(X, weights) + bias
-        prediction = sigmoid(linear_modal)
-        
-        error = prediction - Y
-        
-        dw = (np.dot(X.T, error)) / n_samples
-        db =  np.sum(error) / n_samples
-        
-        weights -= learning_rate *dw
-        bias -= learning_rate * db
-        
+        if batch_size == n_samples:
+            order = None
+        else:
+            order = rng.permutation(n_samples)
+
+        for start in range(0, n_samples, batch_size):
+            rows = slice(None) if order is None else order[start:start + batch_size]
+            X_batch = X[rows]
+            Y_batch = Y[rows]
+            prediction = sigmoid(np.dot(X_batch, weights) + bias)
+            error = prediction - Y_batch
+
+            dw = np.dot(X_batch.T, error) / len(X_batch)
+            db = np.mean(error)
+            weights -= learning_rate * dw
+            bias -= learning_rate * db
+
     return {"weights" : weights, "bias" : bias}
 
 
@@ -68,16 +78,28 @@ def main():
         "--learning-rate", type=float, default=0.01
     )
     parser.add_argument(
-        "--iterations", type=int, default=4000
+        "--optimizer", choices=("batch", "sgd", "mini-batch"), default="batch"
+    )
+    parser.add_argument(
+        "--batch-size", type=int, default=32,
+        help="rows per update with --optimizer mini-batch (default: 32)",
+    )
+    parser.add_argument(
+        "--iterations", type=int,
+        help="passes over the training data (default: 4000 for batch, 50 otherwise)",
     )
     args = parser.parse_args()
     if not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("--learning-rate must be finite and positive")
 
-    if args.iterations <= 0:
+    if args.iterations is not None and args.iterations <= 0:
         parser.error("--iterations must be positive")
+    if args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
+
     learning_rate = args.learning_rate
-    iterations = args.iterations
+    iterations = args.iterations or (4000 if args.optimizer == "batch" else 50)
+    batch_size = {"batch": None, "sgd": 1, "mini-batch": args.batch_size}[args.optimizer]
     df = read_data_set(args.dataset)
     df = df[["Arithmancy", "Hogwarts House", "Herbology",
              "Defense Against the Dark Arts", "Ancient Runes"]]
@@ -93,7 +115,7 @@ def main():
     models = {}
     for house in houses:
         Y = (df["Hogwarts House"] == house).astype(int)
-        model = loop(X, Y, learning_rate, iterations)
+        model = loop(X, Y, learning_rate, iterations, batch_size=batch_size)
         
         models[house] = {
             "weights": model["weights"].tolist(),
